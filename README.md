@@ -61,7 +61,7 @@ Source Telegram Channels
 ### 1. Clone & install dependencies
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/telegram-ai-news-bot.git /opt/news_bot
+git clone https://github.com/bc138a5d/tg-news-pipeline.git /opt/news_bot
 cd /opt/news_bot
 python3 -m venv venv
 source venv/bin/activate
