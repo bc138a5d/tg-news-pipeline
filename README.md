@@ -1,288 +1,83 @@
-# Telegram AI News Bot
+# tg-news-pipeline
 
-An open-source, production-ready pipeline that monitors Telegram channels, filters and rewrites posts using any OpenAI-compatible LLM, and publishes approved content to your own channel — with an admin approval flow built in.
+Бот собирает новости из выбранных Telegram-каналов и присылает черновики администратору. Их можно отредактировать, опубликовать сразу, отложить или отклонить. Одобренные публикации выходят в вашем канале.
 
-**Plug in your API keys, source channels, and topic keywords — you're live in minutes.**
+## Как это работает
 
----
+[Telethon](https://github.com/LonamiWebs/Telethon) получает новые сообщения. При запуске бот также просматривает публикации за последние шесть часов (до 50 сообщений на канал). Фильтр отбрасывает старые записи, проверяет ключевые слова и отсеивает дубли по хешу. Оставшиеся тексты сокращает и переписывает модель с OpenAI-совместимым API. Перед добавлением в очередь бот сравнивает черновик с недавними публикациями по сходству текста.
 
-## What It Does
+Очередь и историю бот хранит в SQLite. Карточки для модерации отправляет [Aiogram](https://github.com/aiogram/aiogram), а публикации выходят через Telegram Bot API.
 
-1. **Monitor** — watches multiple Telegram channels in real-time via [Telethon](https://github.com/LonamiWebs/Telethon) (MTProto client).
-2. **Filter** — keyword-based relevance check + hash/semantic deduplication.
-3. **Rewrite** — sends raw posts to an LLM (OpenAI, DeepSeek, OpenRouter, Groq, or any v1-compatible API) for summarization and style normalization.
-4. **Approve** — each rewritten post is sent as a card to an admin via [Aiogram](https://github.com/aiogram/aiogram) bot with inline buttons: Publish / Delete / Edit / Postpone.
-5. **Publish** — approved posts go to your target Telegram channel via Bot API.
+## Быстрый запуск
 
----
-
-## Architecture
-
-```
-Source Telegram Channels
-         │
-         ▼  (Telethon MTProto)
-     parser.py           ← reads new messages in real-time
-         │
-         ▼
-     filters.py          ← relevance keywords, hash dedup, semantic similarity
-         │
-         ▼
-     ai_rewriter.py      ← rewrites via OpenAI-compatible API
-         │
-         ▼
-     database.py         ← SQLite: sources / posts_raw / queue / published
-         │
-         ▼
-     bot.py              ← Aiogram: sends approval cards to admin
-         │
-   [ ✅ Publish ]
-         │
-         ▼
-     publisher.py        ← sends the post to your target channel via Bot API
-```
-
-### Tech Stack
-
-| Layer | Technology |
-|---|---|
-| Channel reader | **Telethon** (MTProto Telegram client) |
-| Admin bot | **Aiogram 3.x** (Telegram Bot API framework) |
-| AI rewrite | **OpenAI-compatible API** (any provider) |
-| HTTP client | **httpx** (async) |
-| Database | **SQLite** (WAL mode, zero-config) |
-| Config | **python-dotenv** (.env file) |
-| Runtime | **Python 3.10+**, **asyncio** |
-
----
-
-## Quick Start
-
-### 1. Clone & install dependencies
+Понадобится Python 3.10 или новее. Команды ниже рассчитаны на Linux или macOS.
 
 ```bash
-git clone https://github.com/bc138a5d/tg-news-pipeline.git /opt/news_bot
-cd /opt/news_bot
-python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
-```
-
-### 2. Configure environment
-
-```bash
+git clone https://github.com/bc138a5d/tg-news-pipeline.git
+cd tg-news-pipeline
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 cp .env.example .env
-nano .env   # fill in ALL required fields
 ```
 
-**Required credentials:**
+Заполните `.env` по шаблону [`.env.example`](.env.example).
 
-| Variable | Where to get it |
-|---|---|
-| `API_ID` / `API_HASH` | [my.telegram.org/apps](https://my.telegram.org/apps) |
-| `BOT_TOKEN` | [@BotFather](https://t.me/BotFather) — create a new bot |
-| `ADMIN_ID` | [@userinfobot](https://t.me/userinfobot) — your Telegram user ID |
-| `CHANNEL_ID` | Your target channel (e.g. `@my_news_channel` or `-100xxxxxxxxxx`) |
-| `OPENAI_API_KEY` | [platform.openai.com](https://platform.openai.com) (or your provider's dashboard) |
+| Переменная | Что указать |
+| --- | --- |
+| `API_ID`, `API_HASH` | Данные приложения из [my.telegram.org/apps](https://my.telegram.org/apps). |
+| `BOT_TOKEN` | Токен бота от [@BotFather](https://t.me/BotFather). |
+| `ADMIN_ID` | Числовой ID пользователя Telegram, который будет проверять черновики. |
+| `CHANNEL_ID` | Канал для публикаций, например `@my_news_channel` или `-100xxxxxxxxxx`. |
+| `OPENAI_API_KEY` | Ключ API выбранного провайдера модели. |
+| `SOURCE_CHANNELS` | Имена каналов-источников через запятую, например `durov,telegram`. |
 
-### 3. First run
+Добавьте бота в целевой канал как администратора с правом публиковать сообщения. Откройте личный чат с ботом и отправьте `/start`.
 
 ```bash
-source venv/bin/activate
 python main.py
 ```
 
-On first launch, Telethon will ask for your **phone number** and a **verification code** — this is a one-time authorization. The session is saved to `data/session.session` and reused thereafter.
+При первом запуске Telethon запросит номер телефона и код подтверждения. Сессия сохранится в `data/session.session`. При следующих запусках Telethon возьмёт её из этого файла.
 
-> **Important:** The phone number you use must have access to Telegram's MTProto API. Use a spare account if needed — it's only used to read public channels, nothing is posted from it.
+## Модерация
 
-### 4. Run as a systemd service
+| Кнопка | Действие |
+| --- | --- |
+| Publish | Опубликовать черновик сразу. |
+| Delete | Отклонить черновик. |
+| Edit | Отправить исправленный текст и вернуться к модерации. |
+| Postpone | Опубликовать автоматически после задержки `DELAY_MINUTES`. По умолчанию это 30 минут. |
 
-```bash
-# Copy and edit the service file
-sudo cp news_bot.service /etc/systemd/system/
-sudo nano /etc/systemd/system/news_bot.service   # update User, WorkingDirectory, ExecStart paths
+Команда `/status` показывает состояние бота.
 
-# Enable and start
-sudo systemctl daemon-reload
-sudo systemctl enable news_bot
-sudo systemctl start news_bot
+## Настройка под свой канал
 
-# Check status
-sudo systemctl status news_bot
+- Чтобы сменить тему, обновите `RELEVANT_KEYWORDS` и `IGNORE_KEYWORDS` в [`filters.py`](filters.py). Первый список определяет, какие сообщения подходят, второй помогает исключить рекламу и записи не по теме.
+- Чтобы изменить язык или формат публикаций, отредактируйте `SYSTEM_PROMPT` и `USER_PROMPT_TEMPLATE` в [`ai_rewriter.py`](ai_rewriter.py).
+- Чтобы сменить модель или провайдера, задайте в `.env` переменные `OPENAI_BASE_URL`, `OPENAI_MODEL` и `OPENAI_API_KEY` по документации провайдера.
+- `MAX_MESSAGE_AGE_HOURS` задаёт предельный возраст сообщения. `DUPLICATE_WINDOW` определяет, со сколькими последними публикациями сравнивать новый текст.
 
-# Follow logs
-journalctl -u news_bot -f
-```
+## Файлы проекта
 
----
+| Файл | Назначение |
+| --- | --- |
+| [`main.py`](main.py) | Запускает обработку сообщений, бота и проверку отложенных публикаций. |
+| [`parser.py`](parser.py) | Читает Telegram-каналы и ставит обработанные сообщения в очередь. |
+| [`filters.py`](filters.py) | Проверяет ключевые слова и ищет дубли. |
+| [`ai_rewriter.py`](ai_rewriter.py) | Отправляет тексты в API модели. |
+| [`bot.py`](bot.py) | Отправляет карточки на модерацию и обрабатывает действия администратора. |
+| [`publisher.py`](publisher.py) | Публикует посты в целевом канале. |
+| [`database.py`](database.py) | Работает с SQLite. |
+| [`config.py`](config.py) | Читает настройки из `.env`. |
 
-## Customization Guide
+База хранится в `data/news.db`. Журнал приложения можно смотреть командой `tail -f logs/app.log`. Для запуска под systemd потребуется собственный unit-файл с рабочим каталогом проекта и путём к Python из виртуального окружения.
 
-### A. Change the topic / niche
+## Участие в проекте
 
-Edit **`filters.py`** — replace the `RELEVANT_KEYWORDS` list with words specific to your topic:
+Предложения и исправления можно присылать через pull request. Крупные изменения лучше сначала обсудить в issue.
 
-```python
-# Crypto niche example
-RELEVANT_KEYWORDS = [
-    "bitcoin", "btc", "ethereum", "eth", "defi", "nft",
-    "blockchain", "web3", "token", "dao", "mining", "staking"
-]
 
-# City / local news example
-RELEVANT_KEYWORDS = [
-    "city hall", "mayor", "downtown", "construction",
-    "road closure", "public transit", "school board",
-    "hospital", "police", "weather alert", "power outage",
-    "community event", "town hall", "city council", "election"
-]
-```
+## Лицензия
 
-Also update `IGNORE_KEYWORDS` to filter out spam and off-topic content for your niche.
-
-### B. Change the AI writing style
-
-Edit **`ai_rewriter.py`** — modify `SYSTEM_PROMPT` and `USER_PROMPT_TEMPLATE`:
-
-- **Persona:** swap "news channel editor" → "crypto analyst" / "sports journalist" / "tech blogger"
-- **Tone:** "dry news wire" → "excited and engaging" / "analytical and deep"
-- **Filtering:** change "not relevant to a news channel" → "not about cryptocurrency" / "not sports-related"
-- **Format:** add emojis, hashtags, or adjust paragraph structure
-- **Language:** translate both prompts to your language (Russian, Spanish, etc.)
-
-### C. Add source channels
-
-In your `.env` file:
-
-```env
-SOURCE_CHANNELS=durov,telegram,channel_three,channel_four
-```
-
-Or programmatically via Python:
-
-```python
-from database import upsert_source
-upsert_source(name="Channel Name", username="channel_username")
-```
-
-### D. Switch AI provider
-
-The system works with any OpenAI-compatible API. Examples:
-
-```env
-# DeepSeek
-OPENAI_BASE_URL=https://api.deepseek.com/v1
-OPENAI_MODEL=deepseek-chat
-
-# OpenRouter
-OPENAI_BASE_URL=https://openrouter.ai/api/v1
-OPENAI_MODEL=meta-llama/llama-3.1-8b-instruct:free
-
-# Groq
-OPENAI_BASE_URL=https://api.groq.com/openai/v1
-OPENAI_MODEL=llama-3.1-8b-instant
-```
-
-### E. Tune parsing behavior
-
-In `.env`:
-
-```env
-PARSE_INTERVAL_SECONDS=120    # poll interval (default: 120s)
-MAX_MESSAGE_AGE_HOURS=6       # skip posts older than this
-DUPLICATE_WINDOW=100          # dedup window size
-DELAY_MINUTES=30              # "Postpone" button delay
-```
-
----
-
-## Project Structure
-
-```
-news_bot/
-├── main.py              # entry point — asyncio.gather(parser, bot, watcher)
-├── parser.py            # Telethon client — reads source channels
-├── bot.py               # Aiogram admin approval bot
-├── publisher.py         # sends approved posts to target channel via Bot API
-├── ai_rewriter.py       # LLM-based rewriting (OpenAI-compatible)
-├── filters.py           # keyword relevance + hash/semantic deduplication
-├── database.py          # SQLite CRUD (sources, posts_raw, queue, published)
-├── config.py            # configuration loaded from .env
-├── requirements.txt     # Python dependencies
-├── .env.example         # environment variable template
-├── news_bot.service     # systemd unit file
-├── data/                # auto-created: news.db + session.session
-│   ├── news.db
-│   └── session.session
-└── logs/                # auto-created: application logs
-    └── app.log
-```
-
----
-
-## Admin Bot Workflow
-
-When a new post is detected, the admin receives a card:
-
-```
-📰 New post:
-
-<b>OpenAI announced GPT-5 with significant reasoning improvements.</b>
-
-The new model will be available via API starting next month.
-
-🔗 Source: tech_news
-```
-
-**Buttons:**
-- **✅ Publish** — immediately publishes to the target channel
-- **🗑 Delete** — rejects the post
-- **✏️ Edit** — prompts for new text, then returns to approval flow
-- **⏰ Postpone** — automatically publishes after `DELAY_MINUTES`
-
-Commands available in admin chat:
-- `/start` — confirms the bot is running
-- `/status` — health check
-
----
-
-## Migrating to PostgreSQL
-
-The default database is SQLite (zero-config, single file). To scale up:
-
-1. Install `asyncpg` and `SQLAlchemy[asyncio]`:
-   ```bash
-   pip install asyncpg sqlalchemy[asyncio]
-   ```
-2. Replace `sqlite3` calls in `database.py` with asyncpg / SQLAlchemy async engine.
-3. Add `DATABASE_URL=postgresql+asyncpg://user:pass@localhost/news_bot` to `.env`.
-4. Update `config.py` to read `DATABASE_URL` instead of `DB_PATH`.
-
----
-
-## Logs
-
-```bash
-# File logs
-tail -f logs/app.log
-
-# systemd journal
-journalctl -u news_bot -f --since "1 hour ago"
-```
-
----
-
-## License
-
-MIT — use it, fork it, ship it.
-
----
-
-## Contributing
-
-Pull requests are welcome. For major changes, open an issue first to discuss what you'd like to change.
-
----
-
-*Built with ❤️ for the open-source community. If this project saves you time, consider giving it a ⭐ on GitHub.*
+Проект распространяется по [лицензии MIT](LICENSE).
